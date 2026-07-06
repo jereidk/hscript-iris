@@ -337,6 +337,13 @@ class Iris {
 			interp.variables.set(name, value);
 	}
 
+	// Reused by call() below instead of allocating a fresh IrisCall instance
+	// every invocation. Safe as long as callers read the result synchronously
+	// and don't retain it across a later call() on this same Iris instance
+	// (true of every caller in NightmareVision-Android-Support as of this
+	// patch: ScriptGroup.call() extracts .returnValue in the same expression).
+	var _reusableCall: IrisCall = {funName: "", signature: null, returnValue: null};
+
 	/**
 	 * Calls a method on the script
 	 * @param fun       The name of the method you wanna call.
@@ -363,7 +370,10 @@ class Iris {
 			// throw "Variable not found or not callable, for \"" + fun + "\"";
 
 			final ret = Reflect.callMethod(null, ny, args);
-			return {funName: fun, signature: ny, returnValue: ret};
+			_reusableCall.funName = fun;
+			_reusableCall.signature = ny;
+			_reusableCall.returnValue = ret;
+			return _reusableCall;
 		}
 		// @formatter:off
 		#if hscriptPos
