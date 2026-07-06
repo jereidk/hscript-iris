@@ -68,6 +68,12 @@ class Interp {
 	var depth: Int;
 	var inTry: Bool;
 	var declared: Array<DeclaredVar>;
+	// Reused across pushDeclared() calls below, keyed by scope depth, instead of
+	// allocating a fresh DeclaredVar for every local variable declaration/loop
+	// iterator/catch binding a script executes. Safe to pool: DeclaredVar is
+	// pure internal scope-restore bookkeeping (see restore()) that's never
+	// exposed to scripts or captured by closures, unlike LocalVar.
+	var _declaredPool: Array<DeclaredVar>;
 	var returnValue: Dynamic;
 
 	#if hscriptPos
@@ -83,8 +89,26 @@ class Interp {
 		locals = new Hash();
 		#end
 		declared = new Array();
+		_declaredPool = new Array();
 		resetVariables();
 		initOps();
+	}
+
+	// Reuses a pooled DeclaredVar for the current scope depth when one exists
+	// from an earlier, since-restored scope at the same depth; only allocates
+	// when a new maximum nesting depth is reached.
+	inline function pushDeclared(n: String, old: LocalVar): Void {
+		var idx = declared.length;
+		var d: DeclaredVar;
+		if (idx < _declaredPool.length) {
+			d = _declaredPool[idx];
+			d.n = n;
+			d.old = old;
+		} else {
+			d = {n: n, old: old};
+			_declaredPool.push(d);
+		}
+		declared.push(d);
 	}
 
 	private function resetVariables() {
@@ -428,7 +452,7 @@ class Interp {
 			case EIdent(id):
 				return resolve(id);
 			case EVar(n, _, v, isConst):
-				declared.push({n: n, old: locals.get(n)});
+				pushDeclared(n, locals.get(n));
 				locals.set(n, {r: (v == null) ? null : expr(v), const: isConst});
 				return null;
 			case EParent(e):
@@ -628,7 +652,7 @@ class Interp {
 						variables.set(name, f);
 					} else {
 						// function-in-function is a local function
-						declared.push({n: name, old: locals.get(name)});
+						pushDeclared(name, locals.get(name));
 						var ref: LocalVar = {r: f, const: false};
 						locals.set(name, ref);
 						capturedLocals.set(name, ref); // allow self-recursion
@@ -713,7 +737,7 @@ class Interp {
 					restore(old);
 					inTry = oldTry;
 					// declare 'v'
-					declared.push({n: n, old: locals.get(n)});
+					pushDeclared(n, locals.get(n));
 					locals.set(n, {r: err, const: false});
 					var v: Dynamic = expr(ecatch);
 					restore(old);
@@ -875,11 +899,11 @@ class Interp {
 
 	function forLoop(n, v, itExpr, e) {
 		var old = declared.length;
-		declared.push({n: n, old: locals.get(n)});
+		pushDeclared(n, locals.get(n));
 		var keyValue: Bool = false;
 		if (v != null) {
 			keyValue = true;
-			declared.push({n: v, old: locals.get(v)});
+			pushDeclared(v, locals.get(v));
 		}
 		var it = (keyValue ? makeKVIterator : makeIterator)(expr(itExpr));
 		var _itHasNext = it.hasNext;
